@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PSI Readings — data.gov.sg</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+    h1 { font-size: 1.2rem; margin: 0 0 8px; }
+    .small { font-size: .9rem; color: #555; }
+    table { border-collapse: collapse; width: 100%; max-width: 1100px; margin-top: 12px; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: center; }
+    th { background: #f6f6f6; }
+    caption { caption-side: bottom; padding-top: 6px; color: #666; font-size: .9rem; }
+    .error { color: #9b1c1c; background: #fde8e8; border: 1px solid #f8b4b4; padding: 10px; border-radius: 8px; display: none; margin-top: 10px; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <h1>PSI Real-time Readings (data.gov.sg)</h1>
+  <div class="small">
+    Source API: <a href="https://api.data.gov.sg/v1/environment/psi" target="_blank" rel="noopener">https://api.data.gov.sg/v1/environment/psi</a>
+  </div>
+
+  <div id="meta" class="small" style="margin-top:6px;"></div>
+  <div id="error" class="error"></div>
+  <div id="table-container"></div>
+
+  <script>
+    (async function () {
+      // 6 个区域：先显示 national，再显示 5 个分区
+      const regions = ["national", "north", "south", "east", "west", "central"];
+
+      // 明确列出 12 个 readings（从 o3_sub_index 到 psi_twenty_four_hourly，含其它必有项）
+      const readingOrder = [
+        "o3_sub_index",
+        "pm10_twenty_four_hourly",
+        "pm10_sub_index",
+        "co_sub_index",
+        "pm25_twenty_four_hourly",
+        "so2_sub_index",
+        "co_eight_hour_max",
+        "no2_one_hour_max",
+        "so2_twenty_four_hourly",
+        "pm25_sub_index",
+        "o3_eight_hour_max",
+        "psi_twenty_four_hourly"
+      ];
+
+      const $meta = document.getElementById("meta");
+      const $err  = document.getElementById("error");
+      const $wrap = document.getElementById("table-container");
+
+      // 取“新加坡时区”的 YYYY-MM-DD
+      function sgDate(date = new Date()) {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Singapore",
+          year: "numeric", month: "2-digit", day: "2-digit"
+        }).formatToParts(date);
+        const y = parts.find(p => p.type === "year").value;
+        const m = parts.find(p => p.type === "month").value;
+        const d = parts.find(p => p.type === "day").value;
+        return `${y}-${m}-${d}`;
+      }
+
+      // 取“新加坡时区”的 YYYY-MM-DDTHH:mm:ss（用于兜底）
+      function sgDateTime(date = new Date()) {
+        const parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Singapore",
+          year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit",
+          hour12: false
+        }).formatToParts(date);
+        const get = t => parts.find(p => p.type === t).value;
+        return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
+      }
+
+      async function fetchPSIJson() {
+        // 优先用 ?date=（当天所有时点），再取最新一条；若当天暂无数据，再用 ?date_time=
+        const urlByDate = `https://api.data.gov.sg/v1/environment/psi?date=${sgDate()}`;
+        let res = await fetch(urlByDate);
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json.items) && json.items.length) return json;
+        }
+        const urlByDateTime = `https://api.data.gov.sg/v1/environment/psi?date_time=${sgDateTime()}`;
+        res = await fetch(urlByDateTime);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }
+
+      function latestItem(json) {
+        const items = Array.isArray(json?.items) ? json.items : [];
+        return items.length ? items[items.length - 1] : null;
+      }
+
+      function buildTable(readings) {
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const trh = document.createElement("tr");
+
+        trh.appendChild(th("reading"));
+        regions.forEach(r => trh.appendChild(th(r)));
+        thead.appendChild(trh);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        readingOrder.forEach(key => {
+          const row = document.createElement("tr");
+          row.appendChild(td(key));
+          const vals = readings[key] || {};
+          regions.forEach(r => row.appendChild(td(vals[r] ?? "—")));
+          tbody.appendChild(row);
+        });
+        table.appendChild(tbody);
+        table.insertAdjacentHTML("beforeend", `<caption>12 readings × 6 regions (latest available)</caption>`);
+        return table;
+
+        function th(t){ const e=document.createElement("th"); e.textContent=t; return e; }
+        function td(t){ const e=document.createElement("td"); e.textContent=t; return e; }
+      }
+
+      try {
+        const json = await fetchPSIJson();
+        const item = latestItem(json);
+        if (!item) {
+          $err.style.display = "block";
+          $err.textContent = "No PSI data returned for today.";
+          return;
+        }
+        const ts = item.timestamp || "";
+        const status = json?.api_info?.status || "unknown";
+        $meta.textContent = `Timestamp: ${ts} | API status: ${status}`;
+
+        const table = buildTable(item.readings || {});
+        $wrap.replaceChildren(table);
+      } catch (e) {
+        $err.style.display = "block";
+        $err.textContent = "Failed to load PSI data. " + e.message;
+        console.error(e);
+      }
+    })();
+  </script>
+</body>
+</html>
